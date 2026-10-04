@@ -132,11 +132,12 @@ def save_overrides(overrides):
         json.dump(overrides, f, indent=1)
 
 
-def keys():
+def keys(model=None):
     """All physical keys with LED indices (user overrides applied)."""
-    ov = load_overrides()
+    model = model or get_model()
+    ov = load_overrides() if model == get_model() else {}
     out = []
-    for r, row in enumerate(MODELS[get_model()][1]):
+    for r, row in enumerate(MODELS[model][1]):
         x = 0.0
         for label, code, led, w in row:
             if label is not None:

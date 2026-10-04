@@ -89,6 +89,23 @@ def cmd_remap(a):
         print(json.dumps(remap.load_config(), indent=2))
     elif a.action == "path":
         print(remap.REMAP_PATH)
+    elif a.action == "devices":
+        cfg = remap.load_config()
+        for i, kb in enumerate(remap.list_keyboards(), 1):
+            mark = "*" if any(remap.device_matches(kb, s) for s in cfg.get("devices") or []) else " "
+            print(f"{mark} {i}. {kb['name']}  ({kb['vendor']:04x}:{kb['product']:04x})")
+        print("\n* = remapped.  Change with: redragon-kb remap use N [N ...]")
+    elif a.action == "use":
+        kbs = remap.list_keyboards()
+        try:
+            chosen = [kbs[int(n) - 1] for n in a.args]
+        except (ValueError, IndexError):
+            sys.exit("give keyboard numbers from 'redragon-kb remap devices'")
+        cfg = remap.load_config()
+        cfg["devices"] = [{"vendor": k["vendor"], "product": k["product"], "name": k["name"]} for k in chosen]
+        remap.save_config(cfg)
+        subprocess.call(["systemctl", "--user", "kill", "-s", "HUP", SERVICE], stderr=subprocess.DEVNULL)
+        print("remapping:", ", ".join(k["name"] for k in chosen) or "nothing")
 
 
 def main(argv=None):
@@ -116,7 +133,8 @@ def main(argv=None):
     s.set_defaults(fn=cmd_restore)
     s = sub.add_parser("remap", help="software remap/macro service")
     s.add_argument("action", choices=["run", "enable", "disable", "start", "stop", "restart",
-                                      "reload", "status", "show", "path"])
+                                      "reload", "status", "show", "path", "devices", "use"])
+    s.add_argument("args", nargs="*", help="keyboard numbers for 'use'")
     s.set_defaults(fn=cmd_remap)
     a = p.parse_args(argv)
     try:

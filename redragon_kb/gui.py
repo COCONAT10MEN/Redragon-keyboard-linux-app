@@ -67,9 +67,10 @@ class KeyboardView(Gtk.DrawingArea):
     UNIT = 46
     PAD = 3
 
-    def __init__(self, multi=True):
+    def __init__(self, multi=True, model=None):
         super().__init__()
         self.multi = multi
+        self.model = model  # None = the selected keyboard model
         self.reload_layout()
         self.selected = set()
         self.fill = {}      # key id -> (r, g, b)
@@ -89,7 +90,7 @@ class KeyboardView(Gtk.DrawingArea):
         self.set_draw_func(self._draw)
 
     def reload_layout(self):
-        self.keys = layout.keys()
+        self.keys = layout.keys(self.model)
         width = max(k.x + k.w for k in self.keys)
         self.set_content_width(int(width * self.UNIT) + 8)
         self.set_content_height(6 * self.UNIT + 8 + self.UNIT // 4)
@@ -508,6 +509,11 @@ class RemapPage(Gtk.Box):
         self.layer_row.add_suffix(self.layer_btn)
         self.layer_row.add_suffix(clear)
         svc.add(self.layer_row)
+        self.kb_row = Adw.ActionRow(title="Keyboards", subtitle="Which keyboards the remaps apply to")
+        kb_btn = Gtk.Button(label="Choose…", valign=Gtk.Align.CENTER)
+        kb_btn.connect("clicked", self._choose_keyboards)
+        self.kb_row.add_suffix(kb_btn)
+        svc.add(self.kb_row)
         self.append(svc)
 
         top = Gtk.Box(spacing=8)
@@ -518,10 +524,15 @@ class RemapPage(Gtk.Box):
         self.layer_sw.connect("notify::active-name", lambda *_: self.refresh())
         top.append(self.layer_sw)
         top.append(Gtk.Label(label="Click a key to change what it does. Fn is handled by the keyboard itself "
-                                   "and cannot be remapped.", css_classes=["dim-label"], wrap=True, xalign=0))
+                                   "and cannot be remapped.", css_classes=["dim-label"], wrap=True, xalign=0,
+                             hexpand=True))
+        other = Gtk.Button(label="Other key…", tooltip_text="Remap a key that isn't drawn (media keys etc.)")
+        other.connect("clicked", self._other_key)
+        top.append(other)
         self.append(top)
 
-        self.kbd = KeyboardView(multi=False)
+        # Full-size view: compact boards also send F-keys, arrows, etc. through Fn.
+        self.kbd = KeyboardView(multi=False, model="fullsize")
         self.kbd.on_select = self._key_clicked
         self.append(scrolled(self.kbd))
         self.refresh()
@@ -547,7 +558,56 @@ class RemapPage(Gtk.Box):
         subprocess.run(["systemctl", "--user", "kill", "-s", "HUP", SERVICE], capture_output=True)
         self.refresh()
 
+    def _kb_subtitle(self):
+        names = [d.get("name", "?") for d in self.cfg.get("devices") or []]
+        return ", ".join(names) if names else "None selected — remapping is inactive"
+
+    def _choose_keyboards(self, *_):
+        try:
+            found = remap.list_keyboards()
+        except ImportError:
+            self.win.toast("python-evdev is not installed")
+            return
+        specs = self.cfg.get("devices") or []
+        # keep selected-but-unplugged keyboards in the list
+        for s in specs:
+            if not any(remap.device_matches(k, s) for k in found):
+                found.append({**s, "paths": []})
+        dlg = Adw.AlertDialog(heading="Keyboards to remap",
+                              body="Remaps and macros apply to the checked keyboards.")
+        box = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE)
+        checks = []
+        for k in found:
+            row = Adw.ActionRow(title=GLib.markup_escape_text(k["name"]),
+                                subtitle=f"{k['vendor']:04x}:{k['product']:04x}"
+                                         + ("" if k["paths"] else " · not connected"))
+            cb = Gtk.CheckButton(active=any(remap.device_matches(k, s) for s in specs),
+                                 valign=Gtk.Align.CENTER)
+            row.add_prefix(cb)
+            row.set_activatable_widget(cb)
+            box.append(row)
+            checks.append((cb, k))
+        dlg.set_extra_child(box)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("ok", "Save")
+        dlg.set_response_appearance("ok", Adw.ResponseAppearance.SUGGESTED)
+
+        def resp(_d, r):
+            if r == "ok":
+                self.cfg["devices"] = [{"vendor": k["vendor"], "product": k["product"], "name": k["name"]}
+                                       for cb, k in checks if cb.get_active()]
+                self.save()
+        dlg.connect("response", resp)
+        dlg.present(self.win)
+
+    def _other_key(self, *_):
+        def got(chord):
+            name = chord[-1]
+            self._edit_key(pretty(name), name)
+        KeyCaptureDialog("Press the key to remap", got).present(self.win)
+
     def refresh(self):
+        self.kb_row.set_subtitle(GLib.markup_escape_text(self._kb_subtitle()))
         lk = self.cfg.get("layer_key")
         self.layer_btn.set_label(pretty(lk) if lk else "None")
         m = self.cfg["layers"].get(self.layer, {})
@@ -584,9 +644,15 @@ class RemapPage(Gtk.Box):
         if not k.code:
             self.win.toast("This key is handled by the keyboard firmware")
             return
+        self._edit_key(k.label, k.code)
+
+    def _edit_key(self, label, code):
+        k = type("K", (), {"label": label, "code": code})
         m = self.cfg["layers"].setdefault(self.layer, {})
+        cur = m.get(code)
         dlg = Adw.AlertDialog(heading=f"{k.label} ({'Base' if self.layer == 'base' else 'Layer 2'})",
-                              body="Choose what this key does")
+                              body="Choose what this key does" + (
+                                  f"\nNow: {self._describe(cur)}" if cur else ""))
         for rid, label in (("cancel", "Cancel"), ("default", "Default"), ("disable", "Disable"),
                            ("macro", "Macro…"), ("key", "Key / combo…")):
             dlg.add_response(rid, label)
@@ -608,6 +674,14 @@ class RemapPage(Gtk.Box):
                 GLib.idle_add(self._pick_macro, k, m)
         dlg.connect("response", resp)
         dlg.present(self.win)
+
+    @staticmethod
+    def _describe(a):
+        if a["type"] == "key":
+            return " + ".join(pretty(n) for n in a["keys"])
+        if a["type"] == "macro":
+            return f"macro '{a.get('name')}'"
+        return "disabled"
 
     def _pick_macro(self, k, m):
         names = sorted(self.cfg["macros"])

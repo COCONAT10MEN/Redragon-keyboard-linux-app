@@ -5,6 +5,7 @@ uinput virtual device, applying remaps and macros from
 ~/.config/redragon-kb/remap.json:
 
 {
+  "devices": [{"vendor": 9610, "product": 73, "name": "BY Tech Gaming Keyboard"}],
   "layer_key": "KEY_CAPSLOCK",          # hold to activate layer 2 (optional)
   "layers": {
     "base":   {"KEY_CAPSLOCK": {"type": "key", "keys": ["KEY_ESC"]}},
@@ -20,6 +21,7 @@ uinput virtual device, applying remaps and macros from
 }
 
 "key" actions with several keys press them as a chord (e.g. Ctrl+C).
+"devices" selects which keyboards are grabbed (any keyboard works).
 """
 import json
 import os
@@ -32,7 +34,7 @@ import time
 from .lighting import CONFIG_DIR
 
 REMAP_PATH = os.path.join(CONFIG_DIR, "remap.json")
-DEVICE_NAME = "BY Tech Gaming Keyboard"
+DEFAULT_DEVICE = {"vendor": 0x258A, "product": 0x0049, "name": "BY Tech Gaming Keyboard"}
 VIRTUAL_NAME = "redragon-kb virtual keyboard"
 
 # US layout: character -> (key, shift)
@@ -58,7 +60,63 @@ def char_to_key(ch):
 
 
 def default_config():
-    return {"layer_key": None, "layers": {"base": {}, "layer2": {}}, "macros": {}}
+    return {"devices": [dict(DEFAULT_DEVICE)], "layer_key": None,
+            "layers": {"base": {}, "layer2": {}}, "macros": {}}
+
+
+# --------------------------------------------------------------------------- device discovery
+
+def _is_keyboard_node(caps, ecodes):
+    """A node we may grab: has real keyboard keys, and is not a pointer/touch device."""
+    keys = set(caps.get(ecodes.EV_KEY, []))
+    if ecodes.EV_ABS in caps or ecodes.BTN_MOUSE in keys or ecodes.BTN_TOUCH in keys:
+        return False
+    return bool(keys & set(range(1, 249)))
+
+
+def _group_key(d):
+    # Interfaces of one physical device share VID:PID and USB path ("usb-...-2/input0"
+    # vs ".../input1"); Bluetooth devices share an adapter path, so add uniq (MAC).
+    return (d.info.vendor, d.info.product, d.phys.rsplit("/", 1)[0], d.uniq)
+
+
+def list_keyboards():
+    """Physical keyboards: [{"vendor", "product", "name", "paths": [...]}].
+    "name" is the name of the node that has letter keys (the main keyboard node)."""
+    import evdev
+    from evdev import ecodes
+    groups = {}
+    for path in evdev.list_devices():
+        try:
+            d = evdev.InputDevice(path)
+        except OSError:
+            continue
+        try:
+            if d.name == VIRTUAL_NAME or d.info.bustype == ecodes.BUS_VIRTUAL:
+                continue
+            caps = d.capabilities()
+            if not _is_keyboard_node(caps, ecodes):
+                continue
+            g = groups.setdefault(_group_key(d), {"vendor": d.info.vendor, "product": d.info.product,
+                                                   "name": None, "paths": []})
+            g["paths"].append(path)
+            if ecodes.KEY_A in caps.get(ecodes.EV_KEY, []) and g["name"] is None:
+                g["name"] = d.name
+        finally:
+            d.close()
+    # only groups with a main node are keyboards (skips e.g. power buttons, lid switches)
+    return [g for g in groups.values() if g["name"]]
+
+
+def device_matches(kb, spec):
+    return (kb["vendor"] == spec.get("vendor") and kb["product"] == spec.get("product")
+            and kb["name"] == spec.get("name"))
+
+
+def selected_paths(cfg):
+    specs = cfg.get("devices") or []
+    return sorted(p for kb in list_keyboards() if any(device_matches(kb, s) for s in specs)
+                  for p in kb["paths"])
 
 
 def load_config():
@@ -89,30 +147,22 @@ class Remapper:
         self.evdev, self.e = evdev, ecodes
         self.lock = threading.Lock()
         self.load(cfg)
-        self.devices = self._find_devices()
+        self.cfg = cfg
+        self.devices = [evdev.InputDevice(p) for p in selected_paths(cfg)]
         if not self.devices:
-            raise RuntimeError(f"no input devices named '{DEVICE_NAME}' found")
+            raise RuntimeError("none of the selected keyboards is connected")
         self.ui = evdev.UInput(self._capabilities(), name=VIRTUAL_NAME)
         self.layer_on = False
         self.active = {}  # physical code -> action that was pressed
 
     def load(self, cfg):
+        self.cfg = cfg
         e = self.e
         code = lambda name: e.ecodes[name] if name in e.ecodes else None
         self.layer_key = code(cfg.get("layer_key")) if cfg.get("layer_key") else None
         self.layers = {name: {code(k): v for k, v in m.items() if code(k) is not None}
                        for name, m in cfg["layers"].items()}
         self.macros = cfg.get("macros", {})
-
-    def _find_devices(self):
-        devs = []
-        for path in self.evdev.list_devices():
-            d = self.evdev.InputDevice(path)
-            if d.name == DEVICE_NAME and self.e.EV_KEY in d.capabilities():
-                devs.append(d)
-            else:
-                d.close()
-        return devs
 
     def _capabilities(self):
         """Union of the real devices' capabilities plus every keyboard key, so
@@ -240,9 +290,16 @@ class Remapper:
         os.set_blocking(self.ui.fd, False)
         sel.register(self.ui.fd, selectors.EVENT_READ)
         print(f"redragon-kb remap: grabbed {', '.join(d.path for d in self.devices)}", flush=True)
+        paths = sorted(d.path for d in self.devices)
+        last_scan = time.monotonic()
         try:
             while True:
-                for key, _ in sel.select():
+                if time.monotonic() - last_scan > 2:
+                    last_scan = time.monotonic()
+                    if selected_paths(self.cfg) != paths:
+                        print("redragon-kb remap: keyboards changed, re-grabbing", flush=True)
+                        return
+                for key, _ in sel.select(timeout=2):
                     if key.fileobj == self.ui.fd:
                         self._forward_leds()
                         continue
@@ -276,6 +333,7 @@ def run_daemon():
         signal.signal(signal.SIGHUP, reload)
         try:
             r.run()
+            continue  # device set changed (hotplug or new selection)
         except OSError as ex:  # keyboard unplugged
             print(f"redragon-kb remap: {ex}; waiting for keyboard", file=sys.stderr, flush=True)
             time.sleep(1)

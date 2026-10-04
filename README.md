@@ -1,4 +1,4 @@
-# redragon-kb
+# Redragon kb app
 
 Linux replacement for the Redragon keyboard software, for boards K614, K617, K618,
 K530 Pro, K633, K641, K652 Pro, KS82-B, ... .
@@ -7,7 +7,9 @@ Features:
 - **Lighting**: effect, colour, speed, brightness, and per-key colours.
 - **Remapping and macros**: done in software by a small user service that grabs
   the keyboard and re-emits keys through `uinput`. Works everywhere, including
-  Wayland. Includes a hold-to-activate second layer.
+  Wayland, and with **any keyboard** (pick which ones in the Remap tab or with
+  `redragon-kb remap devices` / `remap use N`). Includes a hold-to-activate
+  second layer. Keyboards are picked up when plugged in.
 
 ## Install
 
@@ -25,6 +27,8 @@ Replug the keyboard after the first step.
     redragon-kb set -e breathing -c ff0080 -s 3 -b 4
     redragon-kb set --random
     redragon-kb perkey                  # apply per-key profile saved from the GUI
+    redragon-kb remap devices           # list keyboards, * = remapped
+    redragon-kb remap use 1 2           # remap keyboards 1 and 2
     redragon-kb remap enable            # start remap/macro service now and at login
     redragon-kb restore --first         # put lighting back as it was before first use
 
