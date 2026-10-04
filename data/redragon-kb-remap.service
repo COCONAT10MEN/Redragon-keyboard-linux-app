@@ -1,0 +1,11 @@
+[Unit]
+Description=Redragon keyboard software remap and macros
+After=graphical-session.target
+
+[Service]
+ExecStart=@BIN@ remap run
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

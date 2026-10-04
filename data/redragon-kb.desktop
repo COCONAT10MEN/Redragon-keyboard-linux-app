@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Redragon Keyboard
+Comment=Lighting, key remapping and macros for Redragon keyboards
+Exec=@BIN@
+Icon=input-keyboard
+Categories=Settings;HardwareSettings;

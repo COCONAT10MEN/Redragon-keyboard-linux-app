@@ -1,0 +1,4 @@
+# Redragon / BY Tech Sinowealth keyboard (258a:0049): allow the logged-in user to configure lighting
+KERNEL=="hidraw*", ATTRS{idVendor}=="258a", ATTRS{idProduct}=="0049", MODE="0660", GROUP="input", TAG+="uaccess"
+# uinput: needed by the software remap/macro service to create its virtual keyboard
+KERNEL=="uinput", SUBSYSTEM=="misc", MODE="0660", GROUP="input", TAG+="uaccess", OPTIONS+="static_node=uinput"
