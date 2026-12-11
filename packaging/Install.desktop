@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Install (double-click me)
+Comment=Installs Redragon Keyboard
+Icon=system-software-install
+Exec=sh -c "cd \\"\\$(dirname \\"\\$1\\")\\" && bash ./install.sh" sh %k
+Terminal=false

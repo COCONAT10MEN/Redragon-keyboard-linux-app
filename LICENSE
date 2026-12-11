@@ -6,8 +6,9 @@ of its author and is not relicensed here.
 
 The MIT license below covers only what COCONAT10MEN added in this fork:
   - redragon_kb/k530pro.py, redragon_kb/drivers.py, redragon_kb/profiles.py
+  - uninstall.sh, packaging/, data/ui.sh, data/system-setup.sh, data/redragon-kb.svg
   - docs/, tools/, tests/
-  - the K530 Pro, profile and bug-fix changes made to the original files
+  - the K530 Pro, profile, installer and bug-fix changes made to the original files
 
 ---
 

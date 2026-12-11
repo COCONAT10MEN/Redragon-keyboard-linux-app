@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Uninstall
+Comment=Removes Redragon Keyboard
+Icon=edit-delete
+Exec=sh -c "cd \\"\\$(dirname \\"\\$1\\")\\" && bash ./uninstall.sh" sh %k
+Terminal=false

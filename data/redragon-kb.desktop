@@ -1,7 +1,16 @@
 [Desktop Entry]
 Type=Application
 Name=Redragon Keyboard
-Comment=Lighting, key remapping and macros for Redragon keyboards
-Exec=@BIN@
-Icon=input-keyboard
+GenericName=Keyboard settings
+Comment=Lighting, per-key colours, key remapping, macros and profiles for Redragon keyboards
+Exec="@BIN@"
+Icon=@ICON@
+Terminal=false
 Categories=Settings;HardwareSettings;
+Keywords=redragon;keyboard;rgb;lighting;macro;remap;k530;
+StartupNotify=true
+Actions=uninstall;
+
+[Desktop Action uninstall]
+Name=Uninstall Redragon Keyboard
+Exec=bash "@UNINSTALL@"
