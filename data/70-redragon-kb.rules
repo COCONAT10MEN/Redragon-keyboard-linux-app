@@ -2,3 +2,7 @@
 KERNEL=="hidraw*", ATTRS{idVendor}=="258a", ATTRS{idProduct}=="0049", MODE="0660", GROUP="input", TAG+="uaccess"
 # uinput: needed by the software remap/macro service to create its virtual keyboard
 KERNEL=="uinput", SUBSYSTEM=="misc", MODE="0660", GROUP="input", TAG+="uaccess", OPTIONS+="static_node=uinput"
+# Input events of this keyboard only (USB cable 258a:0049, K530 Pro 2.4 GHz dongle 25a7:fa70):
+# lets the logged-in user's remap service read and grab it, without access to other keyboards
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{idVendor}=="258a", ATTRS{idProduct}=="0049", TAG+="uaccess"
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{idVendor}=="25a7", ATTRS{idProduct}=="fa70", TAG+="uaccess"

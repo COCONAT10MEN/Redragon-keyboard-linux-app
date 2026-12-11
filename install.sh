@@ -12,7 +12,7 @@ if [[ "${1:-}" == "--udev" ]]; then
     modprobe uinput
     echo uinput > /etc/modules-load.d/redragon-kb.conf
     udevadm control --reload-rules
-    udevadm trigger --subsystem-match=hidraw --subsystem-match=misc
+    udevadm trigger --subsystem-match=hidraw --subsystem-match=misc --subsystem-match=input
     echo "udev rule installed. Log out/in (or replug the keyboard) if access is still denied."
     exit 0
 fi

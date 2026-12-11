@@ -75,11 +75,29 @@ K617 = [
      ("Menu", "KEY_COMPOSE", 117, 1.25), ("Ctrl", "KEY_RIGHTCTRL", 118, 1.25)],
 ]
 
+# K530 Pro rows: (label, evdev key name, slot, width). Slot = row + 6 * column,
+# read from the keyboard's own keymap; slot is also the per-key LED index.
+K530PRO = [
+    [("Esc", "KEY_ESC", 1, U)] + [(c, "KEY_" + c, 7 + 6 * i, U) for i, c in enumerate("1234567890")]
+    + [("-", "KEY_MINUS", 67, U), ("=", "KEY_EQUAL", 73, U), ("Bksp", "KEY_BACKSPACE", 79, 2.0)],
+    [("Tab", "KEY_TAB", 2, 1.5)] + [(c, "KEY_" + c, 8 + 6 * i, U) for i, c in enumerate("QWERTYUIOP")]
+    + [("[", "KEY_LEFTBRACE", 68, U), ("]", "KEY_RIGHTBRACE", 74, U), ("\\", "KEY_BACKSLASH", 80, 1.5)],
+    [("Caps", "KEY_CAPSLOCK", 3, 1.75)] + [(c, "KEY_" + c, 9 + 6 * i, U) for i, c in enumerate("ASDFGHJKL")]
+    + [(";", "KEY_SEMICOLON", 63, U), ("'", "KEY_APOSTROPHE", 69, U), ("Enter", "KEY_ENTER", 81, 2.25)],
+    [("Shift", "KEY_LEFTSHIFT", 4, 2.25)] + [(c, "KEY_" + c, 10 + 6 * i, U) for i, c in enumerate("ZXCVBNM")]
+    + [(",", "KEY_COMMA", 52, U), (".", "KEY_DOT", 58, U), ("/", "KEY_SLASH", 64, U),
+       ("Shift", "KEY_RIGHTSHIFT", 82, 2.75)],
+    [("Ctrl", "KEY_LEFTCTRL", 5, 1.25), ("Win", "KEY_LEFTMETA", 11, 1.25), ("Alt", "KEY_LEFTALT", 17, 1.25),
+     ("Space", "KEY_SPACE", 35, 6.25), ("Alt", "KEY_RIGHTALT", 53, 1.25), ("Fn", None, 59, 1.25),
+     ("Menu", "KEY_COMPOSE", 65, 1.25), ("Ctrl", "KEY_RIGHTCTRL", 83, 1.25)],
+]
+
 # Full-size rows use (label, code, column, width); convert to absolute indices.
 FULLSIZE = [[(lb, c, None if col is None else r * 21 + col, w) for lb, c, col, w in row]
             for r, row in enumerate(FULLSIZE)]
 
 MODELS = {"k617": ("Redragon K617 Fizz (60%)", K617),
+          "k530pro": ("Redragon K530 Pro (60%)", K530PRO),
           "fullsize": ("Full-size (KS82-B map)", FULLSIZE)}
 DEFAULT_MODEL = "k617"
 

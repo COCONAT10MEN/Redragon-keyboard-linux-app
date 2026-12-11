@@ -8,9 +8,10 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, GLib, GObject, Gtk  # noqa: E402
+gi.require_version("PangoCairo", "1.0")
+from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango, PangoCairo  # noqa: E402
 
-from . import layout, lighting, remap  # noqa: E402
+from . import drivers, k530pro, layout, lighting, profiles, remap  # noqa: E402
 from .hidraw import DeviceError, Keyboard  # noqa: E402
 
 APP_ID = "io.github.redragon_kb"
@@ -24,7 +25,7 @@ except ImportError:
 
 def key_name(code):
     if ecodes is None:
-        return None
+        return k530pro.EVDEV_NAMES.get(code)
     n = ecodes.KEY.get(code)
     if isinstance(n, list):
         n = n[0]
@@ -160,6 +161,18 @@ class KeyboardView(Gtk.DrawingArea):
         if self.on_select:
             self.on_select(self.selected_keys())
 
+    @staticmethod
+    def _text(cr, text, px, measure=False):
+        lay = PangoCairo.create_layout(cr)
+        font = Pango.FontDescription.from_string("Sans")
+        font.set_absolute_size(px * Pango.SCALE)
+        lay.set_font_description(font)
+        lay.set_text(text, -1)
+        if measure:
+            _ink, logical = lay.get_pixel_extents()
+            return logical.width, logical.height
+        PangoCairo.show_layout(cr, lay)
+
     def _draw(self, area, cr, w, h):
         fg = self.get_color()
         for k in self.keys:
@@ -190,18 +203,16 @@ class KeyboardView(Gtk.DrawingArea):
             else:
                 tc = (fg.red, fg.green, fg.blue)
             cr.set_source_rgb(*tc)
-            cr.select_font_face("Sans")
-            cr.set_font_size(11)
-            ext = cr.text_extents(k.label)
+            # Pango (not cairo's toy text API) so symbols like arrows get font fallback.
             cap = self.caption.get(k.id)
-            cy = y + kh / 2 + (ext.height / 2 if not cap else -1)
-            cr.move_to(x + (kw - ext.width) / 2 - ext.x_bearing, cy)
-            cr.show_text(k.label)
+            lw, lh = self._text(cr, k.label, 11, measure=True)
+            ly = y + (kh - lh) / 2 if not cap else y + kh / 2 - lh + 1
+            cr.move_to(x + (kw - lw) / 2, ly)
+            self._text(cr, k.label, 11)
             if cap:
-                cr.set_font_size(9)
-                ext = cr.text_extents(cap)
-                cr.move_to(x + (kw - ext.width) / 2 - ext.x_bearing, y + kh - 6)
-                cr.show_text(cap)
+                cw, ch = self._text(cr, cap, 9, measure=True)
+                cr.move_to(x + (kw - cw) / 2, y + kh - ch - 3)
+                self._text(cr, cap, 9)
         if self.band:
             x0, y0, x1, y1 = self.band
             cr.rectangle(x0, y0, x1 - x0, y1 - y0)
@@ -225,7 +236,10 @@ class LightingPage(Adw.PreferencesPage):
     def __init__(self, win):
         super().__init__()
         self.win = win
-        self.effect_ids = [k for k in lighting.EFFECTS if k != lighting.PERKEY_EFFECT]
+        self.drv = win.drv
+        effects = self.drv.effects()
+        self.effect_ids = [k for k, _n in effects]
+        self.effect_names = dict(effects)
 
         mgrp = Adw.PreferencesGroup()
         self.add(mgrp)
@@ -240,7 +254,7 @@ class LightingPage(Adw.PreferencesPage):
                                    description="Changes are written to the keyboard's memory and persist.")
         self.add(grp)
         self.effect = Adw.ComboRow(title="Effect",
-                                   model=Gtk.StringList.new([lighting.EFFECTS[k] for k in self.effect_ids]))
+                                   model=Gtk.StringList.new([self.effect_names[k] for k in self.effect_ids]))
         grp.add(self.effect)
 
         self.random = Adw.SwitchRow(title="Random / multicolour")
@@ -256,23 +270,31 @@ class LightingPage(Adw.PreferencesPage):
                                   GObject.BindingFlags.INVERT_BOOLEAN)
 
         presets = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
-        for rgb in [(255, 0, 0), (255, 128, 0), (255, 255, 0), (0, 255, 0), (0, 255, 255),
-                    (0, 0, 255), (255, 0, 255), (255, 255, 255)]:
-            b = Gtk.Button(width_request=26, height_request=26)
+        swatches = [(255, 0, 0), (255, 128, 0), (255, 255, 0), (0, 255, 0), (0, 255, 255),
+                    (0, 0, 255), (255, 0, 255), (255, 255, 255)]
+        # Display-wide provider above USER priority: desktop themes (~/.config/gtk-4.0/gtk.css)
+        # otherwise repaint every button and the swatches all look the same.
+        css = Gtk.CssProvider()
+        css.load_from_string("".join(
+            "button.rkb-swatch-%d { background: none; background-color: rgb(%d,%d,%d); "
+            "min-width: 22px; min-height: 22px; border: 1px solid alpha(currentColor, 0.3); }" % (i, *rgb)
+            for i, rgb in enumerate(swatches)))
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css,
+                                                  Gtk.STYLE_PROVIDER_PRIORITY_USER + 1)
+        for i, rgb in enumerate(swatches):
+            b = Gtk.Button(width_request=26, height_request=26, tooltip_text="#%02x%02x%02x" % rgb)
             b.add_css_class("circular")
-            css = Gtk.CssProvider()
-            css.load_from_string("button { background: rgb(%d,%d,%d); min-width: 22px; min-height: 22px; }" % rgb)
-            b.get_style_context().add_provider(css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+            b.add_css_class(f"rkb-swatch-{i}")
             b.connect("clicked", lambda _b, c=rgb: self.colour.set_rgba(tuple_to_rgba(c)))
             presets.append(b)
         prow = Adw.ActionRow(title="Presets")
         prow.add_suffix(presets)
         grp.add(prow)
 
-        self.speed = Adw.SpinRow.new_with_range(1, 4, 1)
+        self.speed = Adw.SpinRow.new_with_range(*self.drv.speed_range, 1)
         self.speed.set_title("Speed")
         grp.add(self.speed)
-        self.brightness = Adw.SpinRow.new_with_range(0, 4, 1)
+        self.brightness = Adw.SpinRow.new_with_range(*self.drv.brightness_range, 1)
         self.brightness.set_title("Brightness")
         grp.add(self.brightness)
 
@@ -300,20 +322,16 @@ class LightingPage(Adw.PreferencesPage):
         self.win.layout_changed()
 
     def load(self):
-        def read():
-            with Keyboard() as kb:
-                return lighting.read_state(kb)
-
         def done(st):
-            if st.effect in self.effect_ids:
-                self.effect.set_selected(self.effect_ids.index(st.effect))
-            self.speed.set_value(max(1, st.speed()))
-            self.brightness.set_value(st.brightness())
-            self.random.set_active(st.slot() == lighting.RANDOM_SLOT)
-            if st.colour():
-                self.colour.set_rgba(tuple_to_rgba(st.colour()))
-            self.win.toast(f"Current effect: {lighting.EFFECTS.get(st.effect, '?')}")
-        run_async(read, done, self.win.error)
+            if st["effect"] in self.effect_ids:
+                self.effect.set_selected(self.effect_ids.index(st["effect"]))
+            self.speed.set_value(max(self.drv.speed_range[0], st["speed"]))
+            self.brightness.set_value(st["brightness"])
+            self.random.set_active(st["random"])
+            if st["colour"]:
+                self.colour.set_rgba(tuple_to_rgba(st["colour"]))
+            self.win.toast(f"{self.drv.title}: {st['effect_name']}")
+        run_async(self.drv.read_state, done, self.win.error)
 
     def apply(self, *_):
         eff = self.effect_ids[self.effect.get_selected()]
@@ -326,23 +344,22 @@ class LightingPage(Adw.PreferencesPage):
         def done(_):
             self.apply_btn.set_sensitive(True)
             self.win.toast("Lighting applied")
+            self.win.changed()
 
         def err(ex):
             self.apply_btn.set_sensitive(True)
             self.win.error(ex)
-        run_async(lambda: lighting.apply(**kwargs), done, err)
+        run_async(lambda: self.drv.apply(**kwargs), done, err)
 
     def restore_first(self, *_):
-        import glob
-        import os
-        files = sorted(glob.glob(os.path.join(lighting.BACKUP_DIR, "*-config.bin")))
-        if not files:
-            self.win.toast("No backups yet")
-            return
-        cfg = files[0]
-        col = cfg.replace("-config.bin", "-colours.bin")
-        run_async(lambda: lighting.restore(cfg, col if os.path.exists(col) else None),
-                  lambda _: (self.win.toast("Restored"), self.load()), self.win.error)
+        def done(ok):
+            if ok:
+                self.win.toast("Restored")
+                self.load()
+                self.win.changed()
+            else:
+                self.win.toast("No backups yet")
+        run_async(self.drv.restore_first, done, self.win.error)
 
 
 # --------------------------------------------------------------------------- per-key page
@@ -354,7 +371,7 @@ class PerKeyPage(Gtk.Box):
         self.win = win
         self.kbd = KeyboardView()
         self.kbd.on_select = self._selected
-        self.colours = lighting.load_profile()  # led -> rgb
+        self.colours = win.drv.load_profile()  # led -> rgb
         self._sync_fill()
         self.append(Gtk.Label(label="Click or drag a box to select keys (hold Ctrl/Shift to add), pick a colour, Paint, "
                                     "then Apply.", xalign=0, wrap=True, css_classes=["dim-label"]))
@@ -414,14 +431,16 @@ class PerKeyPage(Gtk.Box):
         self._sync_fill()
 
     def apply(self, *_):
-        lighting.save_profile(self.colours)
+        self.win.drv.save_profile(self.colours)
         cols = dict(self.colours)
-        run_async(lambda: lighting.apply_perkey(cols),
-                  lambda _: self.win.toast("Per-key colours applied"), self.win.error)
+        def done(_):
+            self.win.toast("Per-key colours applied")
+            self.win.changed()
+        run_async(lambda: self.win.drv.apply_perkey(cols), done, self.win.error)
 
     def test_led(self, *_):
         idx = int(self.cal_idx.get_value())
-        run_async(lambda: lighting.apply_perkey({idx: (255, 255, 255)}),
+        run_async(lambda: self.win.drv.apply_perkey({idx: (255, 255, 255)}),
                   lambda _: self.win.toast(f"Only LED {idx} should be lit now"), self.win.error)
 
     def assign_led(self, *_):
@@ -438,6 +457,189 @@ class PerKeyPage(Gtk.Box):
         self.kbd.reload_layout()
         self._sync_fill()
         self.win.toast(f"'{keys[0].label}' now uses LED {int(self.cal_idx.get_value())}")
+
+
+# --------------------------------------------------------------------------- profiles
+
+class ProfileBar(Gtk.Box):
+    """Header-bar profile picker: choosing a profile writes it to the keyboard."""
+
+    def __init__(self, win):
+        super().__init__(spacing=4)
+        self.win = win
+        self.names = []
+        self._guard = False
+        self.dd = Gtk.DropDown(model=Gtk.StringList(), tooltip_text="Profile — picking one loads it onto the keyboard. "
+                               "Changes you apply are saved into the selected profile.")
+        self.dd.connect("notify::selected", self._picked)
+        menu = Gio.Menu()
+        group = Gio.SimpleActionGroup()
+        for label, act, cb in (("New profile from current settings…", "new", self._new),
+                               ("Rename…", "rename", self._rename),
+                               ("Delete…", "delete", self._delete),
+                               ("Import…", "import", self._import),
+                               ("Export…", "export", self._export)):
+            menu.append(label, "profile." + act)
+            a = Gio.SimpleAction.new(act, None)
+            a.connect("activate", lambda *_a, f=cb: f())
+            group.add_action(a)
+        win.insert_action_group("profile", group)
+        self.menu_btn = Gtk.MenuButton(icon_name="view-more-symbolic", menu_model=menu, tooltip_text="Profile actions")
+        self.append(self.dd)
+        self.append(self.menu_btn)
+        self.reload()
+
+    @property
+    def selected(self):
+        i = self.dd.get_selected()
+        return self.items[i] if i < len(self.items) else None
+
+    def reload(self):
+        self._guard = True
+        self.names = profiles.list_profiles()
+        act = profiles.active()
+        # No active profile: a placeholder row stays selected, so picking any real profile loads it.
+        self.items = self.names if act in self.names else [None] + self.names
+        labels = [n or ("Choose a profile…" if self.names else "No profiles") for n in self.items]
+        self.dd.set_model(Gtk.StringList.new(labels))
+        self.dd.set_sensitive(bool(self.names))
+        self.dd.set_selected(self.items.index(act) if act in self.names else 0)
+        self._guard = False
+
+    def ensure_default(self):
+        """First run: turn the keyboard's current setup into a 'Default' profile."""
+        if profiles.list_profiles() or drivers.detect() is None:
+            return
+
+        def make():
+            profiles.save("Default", self.win.drv)
+            profiles.set_active("Default")
+        run_async(make, lambda _: self.reload(), lambda _ex: None)
+
+    def _picked(self, *_):
+        if self._guard or not self.selected or self.selected == profiles.active():
+            return
+        self.win.switch_profile(self.selected)
+
+    def _ask_name(self, heading, initial, callback, ok_label="Save"):
+        dlg = Adw.AlertDialog(heading=heading)
+        entry = Gtk.Entry(text=initial, activates_default=True)
+        dlg.set_extra_child(entry)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("ok", ok_label)
+        dlg.set_response_appearance("ok", Adw.ResponseAppearance.SUGGESTED)
+        dlg.set_default_response("ok")
+        dlg.set_close_response("cancel")
+
+        def resp(_d, r):
+            if r != "ok":
+                return
+            name = entry.get_text().strip()
+            try:
+                profiles._path(name)
+            except DeviceError as ex:
+                self.win.error(ex)
+                return
+            callback(name)
+        dlg.connect("response", resp)
+        dlg.present(self.win)
+        return dlg
+
+    def _new(self):
+        n = 1
+        while f"Profile {n}" in profiles.list_profiles():
+            n += 1
+
+        def create(name):
+            if name in profiles.list_profiles():
+                self.win.error(DeviceError(f"a profile named '{name}' already exists"))
+                return
+
+            def work():
+                profiles.save(name, self.win.drv)
+                profiles.set_active(name)
+            run_async(work, lambda _: (self.reload(), self.win.toast(f"Profile '{name}' created")), self.win.error)
+        return self._ask_name("New profile", f"Profile {n}", create, "Create")
+
+    def _rename(self):
+        old = self.selected
+        if not old:
+            return None
+
+        def go(new):
+            if new == old:
+                return
+            try:
+                profiles.rename(old, new)
+            except (DeviceError, OSError) as ex:
+                self.win.error(ex)
+                return
+            self.reload()
+            self.win.toast(f"Renamed to '{new}'")
+        return self._ask_name("Rename profile", old, go, "Rename")
+
+    def _delete(self):
+        name = self.selected
+        if not name:
+            return None
+        dlg = Adw.AlertDialog(heading=f"Delete profile '{name}'?",
+                              body="The keyboard keeps its current settings; only the saved profile is removed.")
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("delete", "Delete")
+        dlg.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.set_close_response("cancel")
+
+        def resp(_d, r):
+            if r == "delete":
+                profiles.delete(name)
+                self.reload()
+                self.win.toast(f"Deleted '{name}'")
+        dlg.connect("response", resp)
+        dlg.present(self.win)
+        return dlg
+
+    def _filter(self):
+        f = Gtk.FileFilter(name="Keyboard profiles (*.json)")
+        f.add_pattern("*.json")
+        store = Gio.ListStore.new(Gtk.FileFilter)
+        store.append(f)
+        return store
+
+    def _import(self):
+        dlg = Gtk.FileDialog(title="Import profile", filters=self._filter())
+
+        def done(d, res):
+            try:
+                path = d.open_finish(res).get_path()
+            except GLib.Error:
+                return  # cancelled
+            try:
+                name = profiles.import_file(path)
+            except (DeviceError, OSError, ValueError) as ex:
+                self.win.error(ex)
+                return
+            self.reload()
+            self.win.toast(f"Imported '{name}' — pick it in the profile list to load it")
+        dlg.open(self.win, None, done)
+
+    def _export(self):
+        name = self.selected
+        if not name:
+            return
+        dlg = Gtk.FileDialog(title="Export profile", initial_name=name + ".json", filters=self._filter())
+
+        def done(d, res):
+            try:
+                path = d.save_finish(res).get_path()
+            except GLib.Error:
+                return
+            try:
+                profiles.export_file(name, path)
+            except OSError as ex:
+                self.win.error(ex)
+                return
+            self.win.toast(f"Exported '{name}'")
+        dlg.save(self.win, None, done)
 
 
 # --------------------------------------------------------------------------- key capture
@@ -482,6 +684,229 @@ class KeyCaptureDialog(Adw.AlertDialog):
     def _response(self, _d, resp):
         if resp == "ok" and self.chord:
             self.callback(list(self.chord))
+
+
+# --------------------------------------------------------------------------- on-board keymap (K530 Pro)
+
+class OnboardKeysPage(Gtk.Box):
+    """Remaps stored in the keyboard's own memory: they work on any computer and
+    over the 2.4 GHz dongle, with no background service."""
+
+    def __init__(self, win):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=12,
+                         margin_start=18, margin_end=18, margin_top=18, margin_bottom=18)
+        self.win = win
+        self.keymap = None  # bytearray(504) once read
+        self.macros = {}    # key slot -> (event bytes, mode, count, name or None)
+        self.dirty = False
+        self.append(Gtk.Label(
+            label="These remaps are saved in the keyboard itself, so they also work over the 2.4 GHz "
+                  "dongle and on other computers, with no background service. Click a key, choose "
+                  "what it sends, then Apply. Macros come from the Macros tab (up to 10 keys, 64 key "
+                  "events each). Fn is handled by the keyboard and cannot be remapped.",
+            xalign=0, wrap=True, css_classes=["dim-label"]))
+        self.kbd = KeyboardView(multi=False, model="k530pro")
+        self.kbd.on_select = self._key_clicked
+        self.append(scrolled(self.kbd))
+
+        bar = Gtk.Box(spacing=8)
+        read = Gtk.Button(label="Read from keyboard")
+        read.connect("clicked", lambda *_: self.load())
+        reset = Gtk.Button(label="Reset all to default")
+        reset.connect("clicked", self._reset_all)
+        bar.append(read)
+        bar.append(reset)
+        bar.append(Gtk.Box(hexpand=True))
+        self.status = Gtk.Label(css_classes=["dim-label"])
+        bar.append(self.status)
+        self.apply_btn = Gtk.Button(label="Apply to keyboard", css_classes=["suggested-action"])
+        self.apply_btn.connect("clicked", self._apply)
+        bar.append(self.apply_btn)
+        self.append(bar)
+
+    def load(self):
+        def read():
+            with k530pro.K530Pro() as kb:
+                return k530pro.read_keymap(kb), k530pro.read_macros(kb)
+
+        def done(res):
+            km, slots = res
+            self.keymap, self.dirty, self.macros = km, False, {}
+            record = k530pro.load_macro_record()
+            for key in range(126):
+                t, idx, mode, count = k530pro.entry(km, key)
+                if t != k530pro.T_MACRO:
+                    continue
+                events = k530pro.decode_macro(slots[idx]) if idx < len(slots) else []
+                if events:
+                    self.macros[key] = (bytes(slots[idx][:3 * len(events)]), mode, count, None)
+                elif key in record:
+                    blob, _m, _c, name = record[key]
+                    self.macros[key] = (blob, mode, count, name)
+                else:  # set by another program; must be reassigned before Apply
+                    self.macros[key] = (b"", mode, count, "unknown")
+            self.refresh()
+        run_async(read, done, self.win.error)
+
+    def refresh(self):
+        self.kbd.fill, self.kbd.caption = {}, {}
+        if self.keymap is None:
+            self.kbd.queue_draw()
+            return
+        changed = 0
+        for k in self.kbd.keys:
+            cur = k530pro.entry(self.keymap, k.led)
+            if k.led == k530pro.FN_SLOT:
+                self.kbd.fill[k.id] = (120, 120, 120)
+                continue
+            if cur == k530pro.entry(k530pro.DEFAULT_KEYMAP, k.led):
+                continue
+            changed += 1
+            if cur == k530pro.DISABLED:
+                self.kbd.fill[k.id] = (192, 28, 40)
+            elif cur[0] == k530pro.T_MEDIA:
+                self.kbd.fill[k.id] = (38, 162, 105)
+            elif cur[0] == k530pro.T_MACRO:
+                self.kbd.fill[k.id] = (145, 65, 172)
+            else:
+                self.kbd.fill[k.id] = (53, 132, 228)
+            name = self.macros.get(k.led, (None,) * 4)[3] if cur[0] == k530pro.T_MACRO else None
+            self.kbd.caption[k.id] = (name or k530pro.describe(cur))[:12]
+        self.status.set_label(f"{changed} remapped" + (" · not applied yet" if self.dirty else ""))
+        self.kbd.queue_draw()
+
+    def _set(self, slot, value):
+        k530pro.set_entry(self.keymap, slot, value)
+        if value[0] != k530pro.T_MACRO:
+            self.macros.pop(slot, None)
+        self.dirty = True
+        self.refresh()
+
+    def _reset_all(self, *_):
+        if self.keymap is None:
+            return
+        fn = k530pro.entry(self.keymap, k530pro.FN_SLOT)
+        self.keymap = bytearray(k530pro.DEFAULT_KEYMAP)
+        self.keymap[4 * k530pro.FN_SLOT:4 * k530pro.FN_SLOT + 4] = bytes(fn)
+        self.macros = {}
+        self.dirty = True
+        self.refresh()
+
+    def _apply(self, *_):
+        if self.keymap is None:
+            return
+        data = bytes(self.keymap)
+        macros = dict(self.macros)
+        self.apply_btn.set_sensitive(False)
+
+        def done(_):
+            self.apply_btn.set_sensitive(True)
+            self.dirty = False
+            self.refresh()
+            self.win.toast("Key assignments saved to the keyboard")
+            self.win.changed()
+
+        def err(ex):
+            self.apply_btn.set_sensitive(True)
+            self.win.error(ex)
+        run_async(lambda: k530pro.write_keys(data, macros), done, err)
+
+    def _key_clicked(self, keys):
+        if not keys or self.keymap is None:
+            return
+        k = keys[0]
+        if k.led == k530pro.FN_SLOT:
+            self.win.toast("Fn is handled by the keyboard firmware")
+            return
+        cur = k530pro.entry(self.keymap, k.led)
+        dlg = Adw.AlertDialog(heading=f"{k.label}", body=f"Now: {k530pro.describe(cur)}\nChoose what this key sends")
+        for rid, label in (("cancel", "Cancel"), ("default", "Default"), ("disable", "Disable"),
+                           ("media", "Media…"), ("macro", "Macro…"), ("key", "Key / combo…")):
+            dlg.add_response(rid, label)
+        dlg.set_response_appearance("key", Adw.ResponseAppearance.SUGGESTED)
+
+        def resp(_d, r):
+            if r == "macro":
+                GLib.idle_add(self._pick_macro, k)
+            elif r == "default":
+                self._set(k.led, k530pro.entry(k530pro.DEFAULT_KEYMAP, k.led))
+            elif r == "disable":
+                self._set(k.led, k530pro.DISABLED)
+            elif r == "key":
+                def got(chord):
+                    try:
+                        self._set(k.led, k530pro.key_entry(chord))
+                    except DeviceError as ex:
+                        self.win.toast(str(ex))
+                GLib.idle_add(lambda: KeyCaptureDialog(f"New key for {k.label}", got).present(self.win))
+            elif r == "media":
+                GLib.idle_add(self._pick_media, k)
+        dlg.connect("response", resp)
+        dlg.present(self.win)
+
+    def _pick_macro(self, k):
+        macros = self.win.remap.cfg.get("macros", {})
+        names = sorted(macros)
+        if not names:
+            self.win.toast("Create a macro on the Macros tab first")
+            return
+        if k.led not in self.macros and len(self.macros) >= k530pro.MACRO_SLOTS:
+            self.win.toast(f"The keyboard stores at most {k530pro.MACRO_SLOTS} macro keys")
+            return
+        dlg = Adw.AlertDialog(heading=f"Macro for {k.label}",
+                              body="Stored on the keyboard; works without the remap service.")
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        dd = Gtk.DropDown.new_from_strings(names)
+        box.append(dd)
+        held = Gtk.CheckButton(label="Repeat while the key is held")
+        count_row = Gtk.Box(spacing=8)
+        count_row.append(Gtk.Label(label="Repeat count"))
+        count = Gtk.SpinButton.new_with_range(1, 255, 1)
+        count_row.append(count)
+        held.bind_property("active", count_row, "sensitive", GObject.BindingFlags.INVERT_BOOLEAN)
+        box.append(held)
+        box.append(count_row)
+        dlg.set_extra_child(box)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("ok", "Assign")
+        dlg.set_response_appearance("ok", Adw.ResponseAppearance.SUGGESTED)
+
+        def sel_changed(*_):
+            count.set_value(macros[names[dd.get_selected()]].get("repeat", 1))
+        dd.connect("notify::selected", sel_changed)
+        sel_changed()
+
+        def resp(_d, r):
+            if r != "ok":
+                return
+            name = names[dd.get_selected()]
+            mode = k530pro.M_HOLD if held.get_active() else k530pro.M_COUNT
+            n = int(count.get_value())
+            try:
+                blob = k530pro.encode_macro(macros[name].get("steps", []))
+                self._set(k.led, k530pro.macro_entry(0, mode, n))  # slot renumbered on Apply
+            except DeviceError as ex:
+                self.win.toast(str(ex))
+                return
+            self.macros[k.led] = (blob, mode, n, name)
+            self.refresh()
+        dlg.connect("response", resp)
+        dlg.present(self.win)
+
+    def _pick_media(self, k):
+        usages = list(k530pro.MEDIA)
+        dlg = Adw.AlertDialog(heading=f"Media key for {k.label}")
+        dd = Gtk.DropDown.new_from_strings([k530pro.MEDIA[u] for u in usages])
+        dlg.set_extra_child(dd)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("ok", "Assign")
+        dlg.set_response_appearance("ok", Adw.ResponseAppearance.SUGGESTED)
+
+        def resp(_d, r):
+            if r == "ok":
+                self._set(k.led, k530pro.media_entry(usages[dd.get_selected()]))
+        dlg.connect("response", resp)
+        dlg.present(self.win)
 
 
 # --------------------------------------------------------------------------- remap page
@@ -557,6 +982,7 @@ class RemapPage(Gtk.Box):
         remap.save_config(self.cfg)
         subprocess.run(["systemctl", "--user", "kill", "-s", "HUP", SERVICE], capture_output=True)
         self.refresh()
+        self.win.changed()
 
     def _kb_subtitle(self):
         names = [d.get("name", "?") for d in self.cfg.get("devices") or []]
@@ -905,16 +1331,28 @@ class Window(Adw.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app, title="Redragon Keyboard", default_width=1180, default_height=720)
         self.toasts = Adw.ToastOverlay()
+        self.drv = drivers.current()
+        if self.drv.model and layout.get_model() != self.drv.model:
+            layout.set_model(self.drv.model)  # use the connected board's layout
         stack = Adw.ViewStack()
         self.lighting = LightingPage(self)
         stack.add_titled_with_icon(self.lighting, "lighting", "Lighting", "display-brightness-symbolic")
         self.perkey = PerKeyPage(self)
         stack.add_titled_with_icon(self.perkey, "perkey", "Per-key", "applications-graphics-symbolic")
+        self.onboard = None
+        if self.drv.has_onboard_keymap:
+            self.onboard = OnboardKeysPage(self)
+            stack.add_titled_with_icon(self.onboard, "onboard", "Keys (on-board)", "input-keyboard-symbolic")
+            GLib.idle_add(self.onboard.load)
         rp = self.remap = RemapPage(self)
-        stack.add_titled_with_icon(rp, "remap", "Remap", "input-keyboard-symbolic")
-        stack.add_titled_with_icon(MacrosPage(self, rp), "macros", "Macros", "media-record-symbolic")
+        stack.add_titled_with_icon(rp, "remap", "Remap (software)", "preferences-desktop-keyboard-shortcuts-symbolic")
+        self.macros_page = MacrosPage(self, rp)
+        stack.add_titled_with_icon(self.macros_page, "macros", "Macros", "media-record-symbolic")
+        self.switching = False
+        self.profile_bar = ProfileBar(self)
 
         header = Adw.HeaderBar(title_widget=Adw.ViewSwitcher(stack=stack, policy=Adw.ViewSwitcherPolicy.WIDE))
+        header.pack_start(self.profile_bar)
         tv = Adw.ToolbarView(content=stack)
         tv.add_top_bar(header)
         self.toasts.set_child(tv)
@@ -922,6 +1360,44 @@ class Window(Adw.ApplicationWindow):
         if ecodes is None:
             self.toast("python-evdev missing: remapping/macros need 'sudo pacman -S python-evdev'")
         GLib.idle_add(self.lighting.load)
+        GLib.idle_add(self.profile_bar.ensure_default)
+
+    def changed(self):
+        """Something was applied: keep the active profile in step (like the vendor app)."""
+        if self.switching or not profiles.active():
+            return
+        run_async(lambda: profiles.autosave(self.drv), None,
+                  lambda ex: self.toast(f"Profile not updated: {ex}"))
+
+    def switch_profile(self, name):
+        self.switching = True
+        self.profile_bar.set_sensitive(False)
+
+        def done(_):
+            self.switching = False
+            self.profile_bar.set_sensitive(True)
+            self.profile_bar.reload()
+            self.reload_pages()
+            self.toast(f"Profile '{name}' loaded")
+
+        def err(ex):
+            self.switching = False
+            self.profile_bar.set_sensitive(True)
+            self.profile_bar.reload()
+            self.reload_pages()
+            self.error(ex)
+        run_async(lambda: profiles.apply(name, self.drv), done, err)
+
+    def reload_pages(self):
+        self.lighting.load()
+        self.perkey.colours = self.drv.load_profile()
+        self.perkey._sync_fill()
+        if self.onboard:
+            self.onboard.load()
+        self.remap.cfg = remap.load_config()
+        self.remap.refresh()
+        self.macros_page.current = None
+        self.macros_page.refresh()
 
     def layout_changed(self):
         self.perkey.kbd.reload_layout()
